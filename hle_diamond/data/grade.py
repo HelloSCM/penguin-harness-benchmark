@@ -24,7 +24,7 @@ JUDGE_INSTRUCTION = (
 PROMPT_HASH = hashlib.sha256(JUDGE_INSTRUCTION.encode()).hexdigest()
 
 
-def judge_request(config, content, budget):
+def judge_request(config, content):
     protocol = config.get("protocol", "openai-completions")
     base = config["base_url"].rstrip("/")
     model = config["model"]
@@ -37,21 +37,21 @@ def judge_request(config, content, budget):
         auth = {"Authorization": "Bearer " + key}
         body = {"model": model, "messages": [{"role": "system", "content": JUDGE_INSTRUCTION},
                                              {"role": "user", "content": content}],
-                "response_format": {"type": "json_object"}, "max_tokens": budget}
+                "response_format": {"type": "json_object"}}
         if thinking:
             body["reasoning_effort"] = thinking
     elif protocol == "openai-responses":
         route = "/responses"
         auth = {"Authorization": "Bearer " + key}
         body = {"model": model, "input": content, "instructions": JUDGE_INSTRUCTION,
-                "max_output_tokens": budget, "text": {"format": {"type": "json_object"}}}
+                "text": {"format": {"type": "json_object"}}}
         if thinking:
             body["reasoning"] = {"effort": thinking}
     elif protocol in {"google", "google-generative-ai", "gemini"}:
         version = "" if re.search(r"/v1(?:beta|alpha)?$", base) else "/v1beta"
         route = version + "/models/" + urllib.parse.quote(model, safe="") + ":generateContent"
         auth = {"x-goog-api-key": key}
-        options = {"responseMimeType": "application/json", "maxOutputTokens": budget}
+        options = {"responseMimeType": "application/json"}
         if thinking:
             options["thinkingConfig"] = {"thinkingLevel": thinking.upper()}
         body = {"systemInstruction": {"parts": [{"text": JUDGE_INSTRUCTION}]},
@@ -106,24 +106,18 @@ def _grade(reference, candidate, config):
         raise ValueError("Non-identical short answers require a judge configuration")
     content = json.dumps({"question": reference["question"], "reference": answer, "submission": candidate},
                          ensure_ascii=False)
-    attempts = []
-    for budget in config.get("token_budgets", [2048, 8192, 16384]):
-        if type(budget) is not int or budget <= 0:
-            raise ValueError("Invalid judge token budget")
-        status, text, model, usage = judge_request(config, content, budget)
-        attempts.append({"budget": budget, "finish_reason": status, "usage": usage})
-        if status == "length":
-            continue
-        if status not in {"stop", "completed", "STOP"}:
-            break
-        decision = json.loads(text)
-        if (not isinstance(decision, dict) or set(decision) != {"correct", "explanation"}
-                or type(decision["correct"]) is not bool or not isinstance(decision["explanation"], str)):
-            raise ValueError("Invalid judge decision")
-        return {"method": "llm_equivalence", "reward": int(decision["correct"]),
-                "explanation": decision["explanation"], "judge_model": config["model"], "response_model": model,
-                "judge_attempts": attempts, "judge_usage": usage, "judge_prompt_sha256": PROMPT_HASH}
-    return {"status": "grading_error", "reward": None, "error_type": "JudgeIncomplete", "judge_attempts": attempts}
+    status, text, model, usage = judge_request(config, content)
+    attempts = [{"budget": None, "finish_reason": status, "usage": usage}]
+    if status not in {"stop", "completed", "STOP"}:
+        return {"status": "grading_error", "reward": None, "error_type": "JudgeIncomplete",
+                "judge_attempts": attempts}
+    decision = json.loads(text)
+    if (not isinstance(decision, dict) or set(decision) != {"correct", "explanation"}
+            or type(decision["correct"]) is not bool or not isinstance(decision["explanation"], str)):
+        raise ValueError("Invalid judge decision")
+    return {"method": "llm_equivalence", "reward": int(decision["correct"]),
+            "explanation": decision["explanation"], "judge_model": config["model"], "response_model": model,
+            "judge_attempts": attempts, "judge_usage": usage, "judge_prompt_sha256": PROMPT_HASH}
 
 
 def failure(error):

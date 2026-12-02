@@ -225,7 +225,7 @@ class ExperimentTests(unittest.TestCase):
             self.stage("test", "wrong", "--ids", "learn")
         solve.assert_called_once()
 
-    def test_verifier_deadline_includes_judge_retries(self):
+    def test_verifier_deadline_applies_to_each_attempt(self):
         solve = self.fake_solver()
         case = self.dataset / "train/learn"
         (case / "task.toml").write_text("[verifier]\ntimeout_sec = 1.5\n")
@@ -235,7 +235,7 @@ class ExperimentTests(unittest.TestCase):
         manifest["tasks"][0]["answer_type"] = "exactMatch"
         write_json(self.dataset / "manifest.json", manifest)
         stop = threading.Event()
-        budgets = []
+        requests = []
 
         class Judge(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -243,15 +243,8 @@ class ExperimentTests(unittest.TestCase):
 
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                budgets.append(request["max_output_tokens"])
-                if request["max_output_tokens"] == 8192:
-                    stop.wait(timeout=10)
-                    return
-                body = b'{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}'
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                requests.append(request)
+                stop.wait(timeout=10)
 
         with ThreadingHTTPServer(("127.0.0.1", 0), Judge) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -262,7 +255,8 @@ class ExperimentTests(unittest.TestCase):
                 write_json(self.config, config)
                 self.assertEqual(self.stage("baseline", "baseline"), 2)
                 self.assertEqual(self.stage("baseline", "baseline"), 2)
-                self.assertEqual(budgets, [2048, 8192] * 3)
+                self.assertEqual(len(requests), 3)
+                self.assertTrue(all("max_output_tokens" not in body for body in requests))
             finally:
                 stop.set()
                 server.shutdown()

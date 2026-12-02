@@ -22,8 +22,7 @@ def task_verifier_timeout(task_root):
 
 
 def grade_with_timeout(reference, candidate, judge, timeout):
-    # A worker can be blocked reading a response or retrying a truncated one.
-    # The separate process lets the parent enforce the deadline across both.
+    # Enforce the whole verifier deadline, even while a request is blocked.
     if judge:
         judge = {"timeout_sec": timeout, **judge}
     payload = json.dumps({"reference": reference, "candidate": candidate, "config": judge})

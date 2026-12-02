@@ -64,7 +64,7 @@ Use `--method skilladam` or `--method rrsi` with a separate training directory t
 
 ## Budgets, scores and recovery
 
-Each Target attempt has **40 minutes** (`runtime.timeout = 2400`). Each verifier attempt has **20 minutes** (`[verifier].timeout_sec = 1200` in the generated task). Candidate rollouts use the same per-task settings. The Optimizer session has its own `optimizer.timeout` of 3,600 seconds in the template. The runner records native token usage without enforcing a cumulative per-task token cap.
+Each Target attempt has **40 minutes** (`runtime.timeout = 2400`). Each verifier attempt has **20 minutes** (`[verifier].timeout_sec = 1200` in the generated task). Candidate rollouts use the same per-task settings. The Optimizer session has its own `optimizer.timeout` of 3,600 seconds in the template. The runner records native token usage without enforcing a cumulative per-task token cap. Judge requests omit output-token limits and run within the verifier deadline.
 
 The three-stage runner allows two retries per phase after a timeout. A verifier retry uses the saved submission. Resuming the same output directory preserves both retry counts. After three Agent timeouts the verifier scores the empty submission as zero. After three verifier timeouts the case has a null score and is excluded from accuracy. Stock Harbor uses its own job retry policy.
 

@@ -84,21 +84,41 @@ class GradingTests(unittest.TestCase):
         self.assertEqual((result["status"], result["reward"]), ("grading_error", None))
 
     @patch("urllib.request.urlopen")
-    def test_judge_retry_and_transport(self, send):
-        config = {"model": "model", "base_url": "https://example.invalid", "thinking": "max",
-                  "api_key_env": "JUDGE_TEST_KEY", "protocol": "openai-completions"}
-        send.side_effect = [
-            io.BytesIO(json.dumps({"choices": [{"finish_reason": "length", "message": {}}]}).encode()),
-            io.BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
-                "content": json.dumps({"correct": True, "explanation": "Equivalent."})}}]}).encode()),
-        ]
-        with patch.dict(os.environ, {"JUDGE_TEST_KEY": "fixture"}):
-            result = grade(self.ref, "0.5", config)
-        self.assertEqual(result["reward"], 1)
-        self.assertEqual([r["budget"] for r in result["judge_attempts"]], [2048, 8192])
-        payload = json.loads(send.call_args.args[0].data)
-        self.assertEqual(payload["reasoning_effort"], "max")
-        self.assertNotIn("fixture", json.dumps(result))
+    def test_judge_requests_omit_output_token_limits(self, send):
+        decision = json.dumps({"correct": True, "explanation": "Equivalent."})
+        responses = {
+            "openai-completions": {"choices": [{"finish_reason": "stop", "message": {"content": decision}}]},
+            "openai-responses": {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": decision}]}]},
+            "google-generative-ai": {"candidates": [{"finishReason": "STOP", "content": {
+                "parts": [{"text": decision}]}}]},
+        }
+        for protocol, reply in responses.items():
+            with self.subTest(protocol=protocol), patch.dict(os.environ, {"JUDGE_TEST_KEY": "fixture-key"}):
+                send.reset_mock()
+                send.return_value = io.BytesIO(json.dumps(reply).encode())
+                config = {"model": "model", "base_url": "https://example.invalid", "thinking": "max",
+                          "api_key_env": "JUDGE_TEST_KEY", "protocol": protocol}
+                result = grade(self.ref, "0.5", config)
+                self.assertEqual(result["reward"], 1)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.kwargs["timeout"], 1200)
+                payload = json.loads(send.call_args.args[0].data)
+                self.assertFalse({"max_tokens", "max_completion_tokens", "max_output_tokens"} & payload.keys())
+                self.assertNotIn("maxOutputTokens", payload.get("generationConfig", {}))
+                if protocol == "openai-completions":
+                    self.assertEqual(payload["reasoning_effort"], "max")
+                self.assertIsNone(result["judge_attempts"][0]["budget"])
+                self.assertNotIn("fixture-key", json.dumps(result))
+
+    @patch("urllib.request.urlopen")
+    def test_provider_length_limit_records_incomplete_judgment(self, send):
+        send.return_value = io.BytesIO(b'{"choices":[{"finish_reason":"length","message":{}}]}')
+        config = {"model": "model", "base_url": "https://example.invalid", "api_key": "fixture"}
+        result = grade(self.ref, "0.5", config)
+        self.assertEqual((result["error_type"], result["reward"]), ("JudgeIncomplete", None))
+        self.assertEqual(result["judge_attempts"], [{"budget": None, "finish_reason": "length", "usage": {}}])
+        send.assert_called_once()
 
     @patch("urllib.request.urlopen")
     def test_judge_transport_timeout_uses_verifier_budget(self, send):
