@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-DEFAULT_AGENT_TIMEOUT_SEC = 40 * 60
+DEFAULT_AGENT_TIMEOUT_SEC = 60 * 60
 TARGETS = ("penguin", "pi", "dsh", "codex", "claude")
 
 

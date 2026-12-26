@@ -15,6 +15,7 @@ from pathlib import Path
 from agents.agent_state import state_digest
 
 from .config import Experiment
+from .data.integrity import public_paths, task_directory, verified_bytes
 from .egress import ModelRelay, forwarder_path
 
 AGENTS = Path(__file__).resolve().parents[1] / "agents"
@@ -50,23 +51,6 @@ def adapter_digest(root, harness):
     for rel in adapter_files(harness):
         digest.update(rel.as_posix().encode() + b"\0" + bytes.fromhex(digest_file(root / rel)))
     return digest.hexdigest()
-
-
-def public_file(root: Path, relative: str) -> Path:
-    path = root.resolve() / relative
-    if path.resolve() != path or not path.is_relative_to(root.resolve()) or not path.is_file():
-        raise ValueError(f"Invalid task input: {relative}")
-    return path
-
-
-def task_directory(dataset, task):
-    if task["split"] not in ("train", "test") or not re.fullmatch(r"[A-Za-z0-9_-]+", task["id"]):
-        raise ValueError("Invalid task identity")
-    expected = Path(task["split"]) / task["id"]
-    root = dataset / expected
-    if task["task_path"] != expected.as_posix() or root.resolve() != dataset.resolve() / expected:
-        raise ValueError("Manifest task path disagrees with its split or ID")
-    return root
 
 
 def image_id(name: str) -> str:
@@ -120,19 +104,15 @@ class TargetEnvironment:
 
     def run(self, task: dict, state: Path, expected_state: str) -> dict:
         task_root = task_directory(self.experiment.dataset, task)
-        prompt = public_file(task_root, "instruction.md").read_text()
-        environment = task_root / "environment"
-        if environment.is_symlink():
-            raise ValueError("Invalid public task environment")
-        question = public_file(environment, "question.md")
-        image_files = []
-        if bool(task["image_path"]) != task["has_image"]:
-            raise ValueError("Image flag disagrees with the manifest path")
-        if task["has_image"]:
-            if not re.fullmatch(r"environment/question\.(png|jpg|webp|gif)", task["image_path"]):
-                raise ValueError("Invalid public task image path")
-            image_files.append(public_file(environment, Path(task["image_path"]).name))
-        return self.run_public(task["id"], prompt, question, image_files, state, expected_state)
+        # Keep a verified host copy for both the CLI and the image receipt check.
+        with tempfile.TemporaryDirectory() as tmp:
+            inputs = Path(tmp)
+            for name in public_paths(task):
+                content = verified_bytes(task_root, task, name)
+                (inputs / Path(name).name).write_bytes(content)
+            prompt = (inputs / "instruction.md").read_text(encoding="utf-8")
+            images = [inputs / Path(task["image_path"]).name] if task["has_image"] else []
+            return self.run_public(task["id"], prompt, inputs / "question.md", images, state, expected_state)
 
     def run_public(self, task_id, prompt, question, image_files, state, expected_state):
         """Stage public inputs from a prepared dataset or Harbor's task container."""

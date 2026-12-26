@@ -13,10 +13,13 @@ from io import BytesIO
 from pathlib import Path
 
 from ..config import DEFAULT_AGENT_TIMEOUT_SEC
-from .grade import DEFAULT_VERIFIER_TIMEOUT_SEC
+from .grade import DEFAULT_VERIFIER_TIMEOUT_SEC, VERIFIER_ATTEMPT_TIMEOUT_ENV
+from .integrity import REFERENCE, SCHEMA_VERSION, file_hashes
 
 SPLIT_CSV = Path(__file__).with_name("hle-diamond-split.csv")
 PYTHON_IMAGE = "python:3.12-slim-bookworm@sha256:935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df"
+# Harbor needs time to collect the receipt after the single verifier deadline.
+VERIFIER_OUTER_TIMEOUT_SEC = DEFAULT_VERIFIER_TIMEOUT_SEC + 60
 IMAGE_TYPES = {
     "image/png": ("PNG", "png"),
     "image/jpeg": ("JPEG", "jpg"),
@@ -32,8 +35,11 @@ artifacts = [{{source = "/app/answer.txt", destination = "answer.txt"}}]
 timeout_sec = {DEFAULT_AGENT_TIMEOUT_SEC}
 
 [verifier]
-timeout_sec = {DEFAULT_VERIFIER_TIMEOUT_SEC}
+timeout_sec = {VERIFIER_OUTER_TIMEOUT_SEC}
 environment_mode = "separate"
+
+[verifier.env]
+{VERIFIER_ATTEMPT_TIMEOUT_ENV} = "{DEFAULT_VERIFIER_TIMEOUT_SEC}"
 
 [environment]
 cpus = 2
@@ -43,7 +49,8 @@ network_mode = "public"
 '''
 VERIFIER = """#!/bin/sh
 set -eu
-python3 /tests/grade.py --reference /tests/reference.json --answer /app/answer.txt --output /logs/verifier
+python3 /tests/grade.py --reference /tests/reference.json --reference-sha256 {reference_sha256} \\
+    --answer /app/answer.txt --output /logs/verifier
 """
 VERIFIER_IMAGE = f"FROM {PYTHON_IMAGE}\nCOPY grade.py reference.json test.sh /tests/\n"
 
@@ -131,10 +138,12 @@ def write_task(root, source, split, target_image):
     shutil.copyfile(Path(__file__).with_name("grade.py"), tests / "grade.py")
     (tests / "Dockerfile").write_text(VERIFIER_IMAGE, encoding="utf-8")
     script = tests / "test.sh"
-    script.write_text(VERIFIER, encoding="utf-8")
+    script.write_text(VERIFIER.format(reference_sha256=file_hash(task / REFERENCE)), encoding="utf-8")
     script.chmod(0o755)
-    return {"id": task_id, "split": split, "answer_type": answer_type, "has_image": bool(image_path),
-            "task_path": relative.as_posix(), "image_path": image_path}
+    entry = {"id": task_id, "split": split, "answer_type": answer_type, "has_image": bool(image_path),
+             "task_path": relative.as_posix(), "image_path": image_path}
+    entry["file_sha256"] = file_hashes(task, entry)
+    return entry
 
 
 def prepare(source, split_csv, output, target_image=PYTHON_IMAGE):
@@ -167,9 +176,10 @@ def prepare(source, split_csv, output, target_image=PYTHON_IMAGE):
                 tasks.append(write_task(root, row, spec["split"], target_image))
         if seen != split_index.keys():
             raise ValueError(f"{len(split_index.keys() - seen)} CSV IDs are missing from the Parquet")
-        manifest = {"schema_version": 1, "target_image": target_image, "source_sha256": file_hash(source),
+        manifest = {"schema_version": SCHEMA_VERSION, "target_image": target_image, "source_sha256": file_hash(source),
                     "split_sha256": file_hash(split_csv), "tasks": tasks}
         write_json(root / "manifest.json", manifest)
+        (root / "manifest.json").chmod(0o600)
         root.rename(output)
     return manifest
 
